@@ -20,6 +20,9 @@ speaker stays connected to its BT600 dongle or phone as normal; the ESP32 just l
 Use it for an "on air" light, to pause announcements during calls, to warn you when you start talking while
 muted, or anything else that needs to know the call state of a locked-down work laptop.
 
+Nothing runs on the computer, so it doesn't matter what the BT600 or phone is connected to: Windows, macOS, Linux
+or a phone all look the same to the speaker. Tested with a BT600 on a Mac.
+
 ## Features
 
 | Entity | Type | What it reports |
@@ -32,6 +35,14 @@ muted, or anything else that needs to know the call state of a locked-down work 
 | Call state | sensor | 0 idle, 1 in a call (diagnostic) |
 | Link | binary sensor | The ESP32's data link to the speaker is up |
 | Speaker model, Speaker firmware | text sensors | Read from the speaker on connect |
+
+<p align="center">
+  <img src="images/dashboard-desktop.png" width="560" alt="Home Assistant dashboard: call, mute, volume and button tiles, an automation that quietens the office speaker during calls, and the monitor's link, Wi-Fi, model and firmware">
+  &nbsp;
+  <img src="images/dashboard-mobile.png" width="200" alt="The same dashboard on a phone">
+</p>
+
+<p align="center"><sub>A Home Assistant dashboard built on these entities, with an automation that turns the office speaker down during calls.</sub></p>
 
 Events arrive within a second. On connect the component reads the current state, so a reboot mid-call
 reports the call straight away. Tested with Teams and Zoom calls through a BT600.
