@@ -20,6 +20,9 @@ speaker stays connected to its BT600 dongle or phone as normal; the ESP32 just l
 Use it for an "on air" light, to pause announcements during calls, to warn you when you start talking while
 muted, or anything else that needs to know the call state of a locked-down work laptop.
 
+Nothing runs on the computer, so it doesn't matter what the BT600 or phone is connected to: Windows, macOS, Linux
+or a phone all look the same to the speaker. Tested with a BT600 on a Mac.
+
 ## Features
 
 | Entity | Type | What it reports |
