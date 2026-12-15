@@ -1,0 +1,15 @@
+# ESPHome build output and local secrets
+.esphome/
+secrets.yaml
+*.bin
+
+# Python
+__pycache__/
+*.py[oc]
+.venv/
+
+# Bench captures can hold device addresses and serial numbers: keep them out of the repo.
+captures/
+*.jsonl
+*.btsnoop
+*.pcap

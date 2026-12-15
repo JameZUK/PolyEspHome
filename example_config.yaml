@@ -1,0 +1,60 @@
+# PolyEspHome example: a Poly Sync 20 call / mute monitor on an original ESP32.
+# Set mac_address to your speaker's Bluetooth address, then see docs/install.md for the one-off pairing.
+
+substitutions:
+  name: poly-sync-monitor
+  friendly_name: Poly Sync Monitor
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32dev          # any original ESP32 (WROOM-32 / D0WD); not S2/S3/C3/C6/H2
+  framework:
+    type: esp-idf
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # Wi-Fi and Bluetooth share one radio; ESP-IDF needs modem power save while both run.
+  power_save_mode: LIGHT
+  ap:
+    ssid: "Poly Sync Monitor Fallback"
+
+captive_portal:
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+
+logger:
+
+external_components:
+  - source: github://JameZUK/PolyEspHome@v0.1.0
+    refresh: 0s
+    components: [poly_bladerunner]
+
+poly_bladerunner:
+  mac_address: AA:BB:CC:DD:EE:FF   # your speaker's Bluetooth address
+  connected:
+    name: "Link"
+  in_call:
+    name: "In call"
+  muted:
+    name: "Muted"
+  call_audio:
+    name: "Call audio"
+  volume:
+    name: "Volume"
+  call_state:
+    name: "Call state"
+  buttons:
+    name: "Button"
+  firmware_version:
+    name: "Speaker firmware"
+  product_name:
+    name: "Speaker model"

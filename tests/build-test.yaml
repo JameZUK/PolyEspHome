@@ -1,0 +1,43 @@
+# CI build check: example_config.yaml with the component taken from this checkout.
+substitutions:
+  name: poly-ci
+  friendly_name: Poly CI
+
+esphome:
+  name: ${name}
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: LIGHT
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+
+logger:
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+
+poly_bladerunner:
+  mac_address: AA:BB:CC:DD:EE:FF
+  connected: {name: "Link"}
+  in_call: {name: "In call"}
+  muted: {name: "Muted"}
+  call_audio: {name: "Call audio"}
+  volume: {name: "Volume"}
+  call_state: {name: "Call state"}
+  buttons: {name: "Button"}
+  firmware_version: {name: "Speaker firmware"}
+  product_name: {name: "Speaker model"}
