@@ -36,6 +36,14 @@ or a phone all look the same to the speaker. Tested with a BT600 on a Mac.
 | Link | binary sensor | The ESP32's data link to the speaker is up |
 | Speaker model, Speaker firmware | text sensors | Read from the speaker on connect |
 
+<p align="center">
+  <img src="images/dashboard-desktop.png" width="560" alt="Home Assistant dashboard: call, mute, volume and button tiles, an automation that quietens the office speaker during calls, and the monitor's link, Wi-Fi, model and firmware">
+  &nbsp;
+  <img src="images/dashboard-mobile.png" width="200" alt="The same dashboard on a phone">
+</p>
+
+<p align="center"><sub>A Home Assistant dashboard built on these entities, with an automation that turns the office speaker down during calls.</sub></p>
+
 Events arrive within a second. On connect the component reads the current state, so a reboot mid-call
 reports the call straight away. Tested with Teams and Zoom calls through a BT600.
 
