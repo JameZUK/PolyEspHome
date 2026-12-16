@@ -17,9 +17,12 @@ from esphome.components.esp32.const import VARIANT_ESP32
 from esphome.const import (
     CONF_ID,
     CONF_MAC_ADDRESS,
+    DEVICE_CLASS_BATTERY,
+    DEVICE_CLASS_BATTERY_CHARGING,
     DEVICE_CLASS_CONNECTIVITY,
     ENTITY_CATEGORY_DIAGNOSTIC,
     STATE_CLASS_MEASUREMENT,
+    UNIT_PERCENT,
 )
 
 CODEOWNERS = []
@@ -29,6 +32,8 @@ AUTO_LOAD = ["binary_sensor", "event", "sensor", "text_sensor"]
 CONF_CHANNEL = "channel"
 CONF_RECONNECT_INTERVAL = "reconnect_interval"
 CONF_POLL_INTERVAL = "poll_interval"
+CONF_AUDIO_ONLY_CALL_AFTER = "audio_only_call_after"
+CONF_LOG_ALL_SETTINGS = "log_all_settings"
 CONF_DEVICE_NAME = "device_name"
 CONF_CONNECTED = "connected"
 CONF_IN_CALL = "in_call"
@@ -36,12 +41,18 @@ CONF_MUTED = "muted"
 CONF_CALL_AUDIO = "call_audio"
 CONF_VOLUME = "volume"
 CONF_CALL_STATE = "call_state"
+CONF_CALL_STATUS = "call_status"
+CONF_RINGING = "ringing"
+CONF_CALLER = "caller"
+CONF_AUDIO = "audio"
+CONF_BATTERY_LEVEL = "battery_level"
+CONF_CHARGING = "charging"
 CONF_BUTTONS = "buttons"
 CONF_FIRMWARE = "firmware_version"
 CONF_PRODUCT = "product_name"
 
 # Event types for the buttons entity, in the order of BUTTON_* in poly_bladerunner.cpp.
-BUTTON_EVENT_TYPES = ["mute", "volume_up", "volume_down", "call", "rocket", "other"]
+BUTTON_EVENT_TYPES = ["mute", "volume_up", "volume_down", "call", "rocket", "teams", "other"]
 
 poly_ns = cg.esphome_ns.namespace("poly_bladerunner")
 PolyBladeRunner = poly_ns.class_("PolyBladeRunner", cg.Component)
@@ -55,6 +66,10 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_DEVICE_NAME, default="ESPHome Poly Monitor"): cv.string,
             cv.Optional(CONF_RECONNECT_INTERVAL, default="20s"): cv.positive_time_period_milliseconds,
             cv.Optional(CONF_POLL_INTERVAL, default="5min"): cv.positive_time_period_milliseconds,
+            # Softphones without Poly call control only open the call audio; count it as a
+            # call once it has been up this long. Short blips (an app checking the microphone) stay out. 0s = off.
+            cv.Optional(CONF_AUDIO_ONLY_CALL_AFTER, default="10s"): cv.positive_time_period_milliseconds,
+            cv.Optional(CONF_LOG_ALL_SETTINGS, default=False): cv.boolean,
             cv.Optional(CONF_CONNECTED): binary_sensor.binary_sensor_schema(
                 device_class=DEVICE_CLASS_CONNECTIVITY, entity_category=ENTITY_CATEGORY_DIAGNOSTIC
             ),
@@ -66,6 +81,19 @@ CONFIG_SCHEMA = cv.All(
             ),
             cv.Optional(CONF_CALL_STATE): sensor.sensor_schema(
                 icon="mdi:phone", accuracy_decimals=0, entity_category=ENTITY_CATEGORY_DIAGNOSTIC
+            ),
+            cv.Optional(CONF_CALL_STATUS): text_sensor.text_sensor_schema(icon="mdi:phone"),
+            cv.Optional(CONF_RINGING): binary_sensor.binary_sensor_schema(icon="mdi:phone-ring"),
+            cv.Optional(CONF_CALLER): text_sensor.text_sensor_schema(icon="mdi:card-account-phone"),
+            cv.Optional(CONF_AUDIO): text_sensor.text_sensor_schema(icon="mdi:waveform"),
+            cv.Optional(CONF_BATTERY_LEVEL): sensor.sensor_schema(
+                unit_of_measurement=UNIT_PERCENT,
+                device_class=DEVICE_CLASS_BATTERY,
+                state_class=STATE_CLASS_MEASUREMENT,
+                accuracy_decimals=0,
+            ),
+            cv.Optional(CONF_CHARGING): binary_sensor.binary_sensor_schema(
+                device_class=DEVICE_CLASS_BATTERY_CHARGING
             ),
             cv.Optional(CONF_BUTTONS): event.event_schema(icon="mdi:gesture-tap-button", device_class="button"),
             cv.Optional(CONF_FIRMWARE): text_sensor.text_sensor_schema(
@@ -90,23 +118,34 @@ async def to_code(config):
     cg.add(var.set_device_name(config[CONF_DEVICE_NAME]))
     cg.add(var.set_reconnect_interval(config[CONF_RECONNECT_INTERVAL]))
     cg.add(var.set_poll_interval(config[CONF_POLL_INTERVAL]))
+    cg.add(var.set_audio_only_call_after(config[CONF_AUDIO_ONLY_CALL_AFTER]))
+    cg.add(var.set_log_all_settings(config[CONF_LOG_ALL_SETTINGS]))
 
     for key, setter in (
         (CONF_CONNECTED, "set_connected_sensor"),
         (CONF_IN_CALL, "set_in_call_sensor"),
         (CONF_MUTED, "set_muted_sensor"),
         (CONF_CALL_AUDIO, "set_call_audio_sensor"),
+        (CONF_RINGING, "set_ringing_sensor"),
+        (CONF_CHARGING, "set_charging_sensor"),
     ):
         if key in config:
             s = await binary_sensor.new_binary_sensor(config[key])
             cg.add(getattr(var, setter)(s))
-    for key, setter in ((CONF_VOLUME, "set_volume_sensor"), (CONF_CALL_STATE, "set_call_state_sensor")):
+    for key, setter in (
+        (CONF_VOLUME, "set_volume_sensor"),
+        (CONF_CALL_STATE, "set_call_state_sensor"),
+        (CONF_BATTERY_LEVEL, "set_battery_sensor"),
+    ):
         if key in config:
             s = await sensor.new_sensor(config[key])
             cg.add(getattr(var, setter)(s))
     for key, setter in (
         (CONF_FIRMWARE, "set_firmware_sensor"),
         (CONF_PRODUCT, "set_product_sensor"),
+        (CONF_CALL_STATUS, "set_call_status_sensor"),
+        (CONF_CALLER, "set_caller_sensor"),
+        (CONF_AUDIO, "set_audio_sensor"),
     ):
         if key in config:
             s = await text_sensor.new_text_sensor(config[key])

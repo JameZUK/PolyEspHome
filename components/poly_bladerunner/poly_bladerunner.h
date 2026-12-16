@@ -36,6 +36,11 @@ class PolyBladeRunner : public Component {
   void set_device_name(const std::string &name) { this->device_name_ = name; }
   void set_reconnect_interval(uint32_t ms) { this->reconnect_interval_ = ms; }
   void set_poll_interval(uint32_t ms) { this->poll_interval_ = ms; }
+  // Count call audio that stays up this long as a call, for softphones that open the audio without signalling a
+  // call (no Poly call control). 0 turns it off, so only the speaker's own call state counts.
+  void set_audio_only_call_after(uint32_t ms) { this->audio_only_call_after_ = ms; }
+  // Diagnostic: on connect, read every setting the device lists in its metadata and log the replies (DEBUG).
+  void set_log_all_settings(bool on) { this->log_all_settings_ = on; }
 
   void set_connected_sensor(binary_sensor::BinarySensor *s) { this->connected_ = s; }
   void set_in_call_sensor(binary_sensor::BinarySensor *s) { this->in_call_ = s; }
@@ -43,6 +48,12 @@ class PolyBladeRunner : public Component {
   void set_call_audio_sensor(binary_sensor::BinarySensor *s) { this->call_audio_ = s; }
   void set_volume_sensor(sensor::Sensor *s) { this->volume_ = s; }
   void set_call_state_sensor(sensor::Sensor *s) { this->call_state_ = s; }
+  void set_ringing_sensor(binary_sensor::BinarySensor *s) { this->ringing_ = s; }
+  void set_call_status_sensor(text_sensor::TextSensor *s) { this->call_status_ = s; }
+  void set_caller_sensor(text_sensor::TextSensor *s) { this->caller_ = s; }
+  void set_audio_sensor(text_sensor::TextSensor *s) { this->audio_ = s; }
+  void set_battery_sensor(sensor::Sensor *s) { this->battery_ = s; }
+  void set_charging_sensor(binary_sensor::BinarySensor *s) { this->charging_ = s; }
   void set_buttons_event(event::Event *e) { this->buttons_ = e; }
   void set_firmware_sensor(text_sensor::TextSensor *s) { this->firmware_ = s; }
   void set_product_sensor(text_sensor::TextSensor *s) { this->product_ = s; }
@@ -63,6 +74,12 @@ class PolyBladeRunner : public Component {
   void get_setting_(uint16_t id);
   void pump_gets_();
   void publish_disconnected_();
+  void update_in_call_();
+  void update_muted_();
+  void handle_audio_status_(const uint8_t *d, size_t n);
+  void handle_call_status_(const uint8_t *d, size_t n);
+  void handle_button_(const uint8_t *d, size_t n);
+  void handle_battery_(const uint8_t *d, size_t n);
 
   uint8_t peer_[6]{};
   uint8_t fixed_channel_{0};  // 0 = look it up over SDP
@@ -70,6 +87,21 @@ class PolyBladeRunner : public Component {
   std::string device_name_;
   uint32_t reconnect_interval_{20000};
   uint32_t poll_interval_{300000};
+  uint32_t audio_only_call_after_{10000};
+  bool log_all_settings_{false};
+
+  // In call = a host link is in a call (active, dialing, on hold), or voice audio has been up for
+  // audio_only_call_after_ without one (a softphone without Poly call control).
+  bool speaker_in_call_{false};
+  uint8_t audio_kind_{0};            // AUDIO_NONE / AUDIO_VOICE / AUDIO_MEDIA (0x0E1E codec class)
+  uint8_t mic_gain_{0x0F};
+  uint32_t audio_kind_since_ms_{0};  // when audio_kind_ last changed
+  uint32_t voice_since_ms_{0};       // when voice audio came up
+  uint32_t voice_down_ms_{0};        // when voice audio last went away
+  bool audio_only_call_{false};
+  // An app mute closes the microphone, and the host moves the speaker from the voice link to A2DP. While that
+  // follows straight on from an audio-only call, the call goes on, muted.
+  bool media_hold_{false};
 
   bool stack_ready_{false};
   bool sdp_ready_{false};
@@ -81,6 +113,10 @@ class PolyBladeRunner : public Component {
   uint32_t connect_started_ms_{0};
   uint32_t last_poll_ms_{0};
   uint32_t failures_{0};
+  // After an open link drops, the call / mute / audio entities keep their last state until this deadline, so a
+  // brief drop and reconnect doesn't look like the call ending. Link goes OFF at once.
+  bool hold_states_{false};
+  uint32_t hold_until_ms_{0};
   std::vector<uint8_t> rx_;
   // The speaker answers one GetSetting at a time and drops requests sent while one is outstanding.
   std::deque<uint16_t> get_queue_;
@@ -96,6 +132,12 @@ class PolyBladeRunner : public Component {
   binary_sensor::BinarySensor *call_audio_{nullptr};
   sensor::Sensor *volume_{nullptr};
   sensor::Sensor *call_state_{nullptr};
+  binary_sensor::BinarySensor *ringing_{nullptr};
+  text_sensor::TextSensor *call_status_{nullptr};
+  text_sensor::TextSensor *caller_{nullptr};
+  text_sensor::TextSensor *audio_{nullptr};
+  sensor::Sensor *battery_{nullptr};
+  binary_sensor::BinarySensor *charging_{nullptr};
   event::Event *buttons_{nullptr};
   text_sensor::TextSensor *firmware_{nullptr};
   text_sensor::TextSensor *product_{nullptr};
