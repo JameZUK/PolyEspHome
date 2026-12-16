@@ -11,9 +11,11 @@ speakerphone over Bluetooth Classic (Plantronics BladeRunner protocol), on an or
 - **The RFCOMM channel is not fixed.** The speaker assigns it at boot (14, then 15 on the same unit). The component
   looks it up over SDP before each connect; never hard-code 14.
 - **One GetSetting at a time.** The speaker drops requests sent while one is outstanding; `pump_gets_()` queues them.
-- **0x0E22 is per host link.** u16 count, then 6-byte entries; byte 1 of each entry is that link's call state. The
-  BT600 has been link 2 or 3 depending on connection order.
-- **Mute is 0x0E1E byte 3** (0x0F live, 0x00 muted), for both the speaker's button and softphone mute.
+- **0x0E22 is per host link, and variable-length.** u16 count, then per link: id, state, u16-length number, u16-length
+  name. With the BT600 the strings are empty (6-byte entries), but a phone can send caller ID. The BT600 has been
+  link 2 or 3 depending on connection order.
+- **Mute is 0x0E1E byte 3** (0x0F live, 0x00 muted), for both the speaker's button and softphone mute, but only on a
+  voice codec (byte 0 = 4 mSBC, 1 CVSD…). A2DP (5) always shows 0.
 - **Bluedroid callbacks run on its own task.** They only queue `LinkEvent`s; all work happens in `loop()`.
 - **Two ESPHome versions.** CI builds 2025.12.4 and 2026.11.3; see [docs/development.md](docs/development.md) for
   the API differences.

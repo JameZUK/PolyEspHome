@@ -27,12 +27,17 @@ or a phone all look the same to the speaker. Tested with a BT600 on a Mac.
 
 | Entity | Type | What it reports |
 |--------|------|-----------------|
-| In call | binary sensor | A call is active on the speaker (any connected host: BT600, phone…) |
+| In call | binary sensor | A call is active, dialing or on hold on the speaker (any connected host: BT600, phone…), or its voice audio has been up for 10 s (softphones without Poly call control) |
+| Ringing | binary sensor | A call is ringing |
 | Muted | binary sensor | The microphone is muted, from the speaker's button **or** from the softphone (Teams, Zoom…) |
-| Call audio | binary sensor | The call audio link is up |
+| Call status | text sensor | Idle, Active, Ringing, Dialing, Active and ringing, On hold |
+| Audio | text sensor | The codec in use: None, mSBC (call), A2DP (media)… |
+| Call audio | binary sensor | The voice audio link is up |
 | Volume | sensor | Speaker volume, 0–15 |
-| Button | event | Each press: `mute`, `volume_up`, `volume_down`, `call`, `rocket` |
-| Call state | sensor | 0 idle, 1 in a call (diagnostic) |
+| Battery, Charging | sensor, binary sensor | Speaker battery level and charging state |
+| Button | event | Each press: `mute`, `volume_up`, `volume_down`, `call`, `rocket`, `teams` |
+| Caller | text sensor | Caller name or number, when the host sends one (optional) |
+| Call state | sensor | The call status as a number (diagnostic) |
 | Link | binary sensor | The ESP32's data link to the speaker is up |
 | Speaker model, Speaker firmware | text sensors | Read from the speaker on connect |
 
@@ -61,7 +66,7 @@ reports the call straight away. Tested with Teams and Zoom calls through a BT600
 
 ```yaml
 external_components:
-  - source: github://JameZUK/PolyEspHome@v0.1.0
+  - source: github://JameZUK/PolyEspHome@v0.2.0
     refresh: 0s
     components: [poly_bladerunner]
 

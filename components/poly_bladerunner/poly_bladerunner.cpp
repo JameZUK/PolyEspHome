@@ -28,13 +28,72 @@ static const uint8_t MT_METADATA = 0x9;
 static const uint8_t MT_EVENT = 0xA;
 static const uint8_t MT_PROTOCOL_REJECTION = 0xC;
 
-// Deckard IDs seen on the Poly Sync 20 (docs/bladerunner-protocol.md).
-static const uint16_t ID_PRODUCT_NAME = 0x0A00;
+// Deckard IDs used here; the full list is in docs/protocol.md.
+static const uint16_t ID_PRODUCT_NAME = 0x0A00;  // u16 character count, UTF-16BE
 static const uint16_t ID_FIRMWARE = 0x0A04;
-static const uint16_t ID_BATTERY = 0x0A1A;
-static const uint16_t ID_AUDIO_STATUS = 0x0E1E;  // [audio 0x04/0x00][source][volume 0-15][mic 0x0f live / 0x00 muted]
-static const uint16_t ID_CALL_STATUS = 0x0E22;   // u16 count, then per host link: [link id][call state][4 bytes]
-static const uint16_t ID_BUTTON = 0x0E2B;        // [07 on the speaker's own buttons, 00 call-control][00][01][00][button]
+static const uint16_t ID_BATTERY = 0x0A1A;       // Battery Info (read); 0x0A1C is the same payload as an event
+static const uint16_t ID_BATTERY_EVENT = 0x0A1C;
+static const uint16_t ID_PORT_CONNECTED = 0x0C00;     // event: [port]
+static const uint16_t ID_PORT_DISCONNECTED = 0x0C02;  // event: [port]
+static const uint16_t ID_AUDIO_STATUS = 0x0E1E;  // [codec][port][speaker gain][mic gain]
+static const uint16_t ID_CALL_STATUS = 0x0E22;   // u16 count, per host link: [id][state][u16 len+number][u16 len+name]
+static const uint16_t ID_BUTTON = 0x0E2B;        // [action][u16 count][u16 button id]...
+
+// 0x0E1E codec (Poly Lens "Audio Status"). Voice codecs carry a call's audio with the microphone open; media codecs
+// are one-way audio (music, or a softphone that has closed the microphone).
+static const uint8_t AUDIO_NONE = 0;
+static const uint8_t AUDIO_VOICE = 1;
+static const uint8_t AUDIO_MEDIA = 2;
+static const char *const CODEC_NAMES[] = {
+    "None",        "CVSD",       "G.726",        "G.722",       "mSBC",        "A2DP",        "Stereo SBC",
+    "aptX",        "aptX LL",    "USB voice",    "USB media",   "CELT",        "WBS",         "BV32",
+    "BV16",        "WBMC",       "CELT duplex",  "LC3",         "LC3 LL",      "LC3",         "LC3 stereo",
+    "aptX Adaptive", "aptX HD",  "AAC"};
+static uint8_t codec_kind(uint8_t codec) {
+  switch (codec) {
+    case 0:
+      return AUDIO_NONE;
+    case 5: case 6: case 7: case 8: case 10: case 21: case 22: case 23:
+      return AUDIO_MEDIA;
+    default:
+      return codec < sizeof(CODEC_NAMES) / sizeof(CODEC_NAMES[0]) ? AUDIO_VOICE : AUDIO_NONE;
+  }
+}
+// After voice audio goes away, an audio-only call survives this long without audio, and moves on to media audio
+// (app mute) only if that starts within this time.
+static const uint32_t AUDIO_ONLY_GRACE_MS = 5000;
+// When an open link drops: first retry after this long, and keep the entities' states this long.
+static const uint32_t LINK_DROP_RETRY_MS = 2000;
+static const uint32_t LINK_DROP_HOLD_MS = 60000;
+
+// 0x0E22 per-link call state (Poly Lens "Headset Call Status").
+static const uint8_t CALL_IDLE = 0;
+static const uint8_t CALL_ACTIVE = 1;
+static const uint8_t CALL_RINGING = 2;
+static const uint8_t CALL_DIALING = 3;
+static const uint8_t CALL_ACTIVE_RINGING = 4;
+static const uint8_t CALL_ON_HOLD = 5;
+static const char *const CALL_STATE_NAMES[] = {"Idle", "Active", "Ringing", "Dialing", "Active and ringing",
+                                               "On hold"};
+// Which link's state the speaker as a whole shows: higher wins.
+static int call_state_rank(uint8_t s) {
+  switch (s) {
+    case CALL_ACTIVE_RINGING: return 6;
+    case CALL_ACTIVE: return 5;
+    case CALL_ON_HOLD: return 4;
+    case CALL_DIALING: return 3;
+    case CALL_RINGING: return 2;
+    case CALL_IDLE: return 0;
+    default: return 1;  // unknown, but not idle
+  }
+}
+
+// 0x0E2B button action (Poly Lens "Button Action"); the Sync 20 sends Press (7) for mute and volume, SKP (0) for the
+// call button.
+static const char *const BUTTON_ACTION_NAMES[] = {"short", "medium", "long", "very long", "double", "very very long",
+                                                  "super long", "press", "release", "slide up", "slide down",
+                                                  "slide short", "triple", "slide left", "slide right"};
+static const uint8_t BUTTON_ACTION_RELEASE = 8;
 
 // "PltHeadsetDataService": the BladeRunner data channel. Its RFCOMM channel is assigned when the speaker boots
 // (seen as 14 and as 15 on the same unit), so it is looked up over SDP before each connect.
@@ -219,6 +278,10 @@ void PolyBladeRunner::dump_config() {
     ESP_LOGCONFIG(TAG, "  RFCOMM channel: looked up over SDP (last %u)", this->channel_);
   ESP_LOGCONFIG(TAG, "  Reconnect every %u ms, poll every %u ms", (unsigned) this->reconnect_interval_,
                 (unsigned) this->poll_interval_);
+  if (this->audio_only_call_after_ > 0)
+    ESP_LOGCONFIG(TAG, "  Call audio counts as a call after %u ms", (unsigned) this->audio_only_call_after_);
+  else
+    ESP_LOGCONFIG(TAG, "  Only the speaker's call state counts as a call");
 }
 
 void PolyBladeRunner::start_connect_() {
@@ -271,6 +334,22 @@ void PolyBladeRunner::connect_() {
 }
 
 void PolyBladeRunner::loop() {
+  const uint32_t t = millis();
+  if (this->audio_kind_ == AUDIO_VOICE && !this->audio_only_call_ && !this->speaker_in_call_ &&
+      this->audio_only_call_after_ > 0 && t - this->voice_since_ms_ >= this->audio_only_call_after_) {
+    this->audio_only_call_ = true;
+    ESP_LOGI(TAG, "Voice audio up for %u s without a call from the host: counting it as a call",
+             (unsigned) (this->audio_only_call_after_ / 1000));
+    this->update_in_call_();
+  }
+  if (this->audio_only_call_ && this->audio_kind_ == AUDIO_NONE && t - this->audio_kind_since_ms_ > AUDIO_ONLY_GRACE_MS) {
+    ESP_LOGI(TAG, "Audio-only call ended (no audio for %u s)", (unsigned) (AUDIO_ONLY_GRACE_MS / 1000));
+    this->audio_only_call_ = false;
+    this->media_hold_ = false;
+    this->update_in_call_();
+    this->update_muted_();
+  }
+
   std::deque<LinkEvent> evs;
   {
     std::lock_guard<std::mutex> guard(this->lock_);
@@ -342,6 +421,11 @@ void PolyBladeRunner::loop() {
   }
 
   const uint32_t now = millis();
+  if (this->hold_states_ && !this->open_ && (int32_t) (now - this->hold_until_ms_) >= 0) {
+    this->hold_states_ = false;
+    ESP_LOGW(TAG, "Still not reconnected: clearing call, mute and audio states");
+    this->publish_disconnected_();
+  }
   if (!this->stack_ready_)
     return;
   if (this->connecting_ && now - this->connect_started_ms_ > 60000) {
@@ -365,6 +449,7 @@ void PolyBladeRunner::on_opened_(uint32_t handle) {
   this->open_ = true;
   this->handle_ = handle;
   this->failures_ = 0;
+  this->hold_states_ = false;  // fresh values are read straight away
   this->rx_.clear();
   this->last_poll_ms_ = millis();
   if (this->connected_ != nullptr)
@@ -381,15 +466,45 @@ void PolyBladeRunner::on_closed_() {
   this->get_queue_.clear();
   this->get_outstanding_ = 0;
   this->failures_++;
+  const uint32_t now = millis();
   uint32_t delay = this->reconnect_interval_;
   if (this->failures_ > 3)
     delay = std::min<uint32_t>(this->reconnect_interval_ * (this->failures_ - 2), 300000);
-  this->next_connect_ms_ = millis() + delay;
-  if (was_open || this->failures_ == 1)
+  if (was_open) {
+    // The speaker sometimes closes an idle link and takes it back straight away: retry soon, and hold the states.
+    delay = std::min<uint32_t>(delay, LINK_DROP_RETRY_MS);
+    this->hold_states_ = true;
+    this->hold_until_ms_ = now + LINK_DROP_HOLD_MS;
+    if (this->connected_ != nullptr)
+      this->connected_->publish_state(false);
+    ESP_LOGI(TAG, "Link dropped: retrying in %u s, holding the last states for %u s", (unsigned) (delay / 1000),
+             (unsigned) (LINK_DROP_HOLD_MS / 1000));
+  } else if (this->failures_ == 1 && !this->hold_states_) {
     this->publish_disconnected_();
+  }
+  this->next_connect_ms_ = now + delay;
+}
+
+void PolyBladeRunner::update_in_call_() {
+  if (this->in_call_ != nullptr)
+    this->in_call_->publish_state(this->speaker_in_call_ || this->audio_only_call_);
+}
+
+void PolyBladeRunner::update_muted_() {
+  // Mic gain 0 means muted only while a voice codec has the microphone open; media audio has no microphone path.
+  // In an audio-only call that moved to media audio, the app has closed the microphone: muted.
+  const bool muted = (this->audio_kind_ == AUDIO_VOICE && this->mic_gain_ == 0) ||
+                     (this->audio_only_call_ && this->media_hold_ && this->audio_kind_ == AUDIO_MEDIA);
+  if (this->muted_ != nullptr)
+    this->muted_->publish_state(muted);
 }
 
 void PolyBladeRunner::publish_disconnected_() {
+  this->speaker_in_call_ = false;
+  this->audio_kind_ = AUDIO_NONE;
+  this->mic_gain_ = 0x0F;
+  this->audio_only_call_ = false;
+  this->media_hold_ = false;
   if (this->connected_ != nullptr)
     this->connected_->publish_state(false);
   if (this->in_call_ != nullptr)
@@ -400,6 +515,12 @@ void PolyBladeRunner::publish_disconnected_() {
     this->call_audio_->publish_state(false);
   if (this->volume_ != nullptr)
     this->volume_->publish_state(NAN);
+  if (this->ringing_ != nullptr)
+    this->ringing_->publish_state(false);
+  if (this->call_status_ != nullptr)
+    this->call_status_->publish_state("Unknown");
+  if (this->audio_ != nullptr)
+    this->audio_->publish_state("Unknown");
 }
 
 void PolyBladeRunner::send_packet_(uint8_t msg_type, const uint8_t *payload, size_t len) {
@@ -475,9 +596,24 @@ void PolyBladeRunner::handle_packet_(const uint8_t *p, size_t len) {
       this->get_setting_(ID_CALL_STATUS);
       this->get_setting_(ID_BATTERY);
       break;
-    case MT_METADATA:
-      ESP_LOGD(TAG, "Metadata received (%u bytes)", (unsigned) n);
+    case MT_METADATA: {
+      // Three u16-counted lists of u16 IDs: commands, settings, events.
+      size_t off = 0;
+      uint16_t counts[3] = {0, 0, 0};
+      for (int list = 0; list < 3 && off + 2 <= n; list++) {
+        counts[list] = (pl[off] << 8) | pl[off + 1];
+        off += 2;
+        if (list == 1 && this->log_all_settings_) {
+          for (size_t k = 0; k < counts[1] && off + 2 * k + 2 <= n; k++)
+            this->get_setting_((pl[off + 2 * k] << 8) | pl[off + 2 * k + 1]);
+        }
+        off += 2 * (size_t) counts[list];
+      }
+      ESP_LOGD(TAG, "Metadata: %u commands, %u settings, %u events", counts[0], counts[1], counts[2]);
+      if (this->log_all_settings_)
+        ESP_LOGI(TAG, "Reading all %u settings (log_all_settings)", counts[1]);
       break;
+    }
     case MT_EVENT:
     case MT_SETTING_SUCCESS:
       if (type == MT_SETTING_SUCCESS)
@@ -489,7 +625,8 @@ void PolyBladeRunner::handle_packet_(const uint8_t *p, size_t len) {
     case MT_COMMAND_EXCEPTION:
       if (type == MT_SETTING_EXCEPTION)
         this->get_outstanding_ = 0;
-      ESP_LOGD(TAG, "Exception for 0x%04X", n >= 2 ? (pl[0] << 8) | pl[1] : 0);
+      ESP_LOGD(TAG, "%s exception for 0x%04X: %s", type == MT_SETTING_EXCEPTION ? "Setting" : "Command",
+               n >= 2 ? (pl[0] << 8) | pl[1] : 0, n > 2 ? hex_str(pl + 2, n - 2, '.').c_str() : "");
       break;
     case MT_PROTOCOL_REJECTION:
       ESP_LOGW(TAG, "Protocol rejected by the device");
@@ -504,47 +641,22 @@ void PolyBladeRunner::handle_value_(uint16_t id, const uint8_t *d, size_t n, boo
   ESP_LOGD(TAG, "%s 0x%04X: %s", is_event ? "event" : "setting", id, hex_str(d, n, '.').c_str());
   switch (id) {
     case ID_AUDIO_STATUS:
-      if (n >= 4) {
-        if (this->call_audio_ != nullptr)
-          this->call_audio_->publish_state(d[0] == 0x04);
-        if (this->volume_ != nullptr)
-          this->volume_->publish_state(d[2]);
-        if (this->muted_ != nullptr)
-          this->muted_->publish_state(d[3] == 0x00);
-      }
+      this->handle_audio_status_(d, n);
       break;
     case ID_CALL_STATUS:
-      // One 6-byte entry per host link (the BT600 has been link 2 or 3, depending on connection order).
-      // Byte 1 of an entry is that link's call state: 0 idle, 1 in a call (other values not seen yet).
-      if (n >= 2) {
-        const size_t count = (d[0] << 8) | d[1];
-        uint8_t state = 0;
-        for (size_t i = 0; i < count && 2 + 6 * i + 1 < n; i++) {
-          const uint8_t s = d[2 + 6 * i + 1];
-          if (s > state)
-            state = s;
-        }
-        if (this->call_state_ != nullptr)
-          this->call_state_->publish_state(state);
-        if (this->in_call_ != nullptr)
-          this->in_call_->publish_state(state != 0);
-      }
+      this->handle_call_status_(d, n);
       break;
     case ID_BUTTON:
-      if (n >= 5 && this->buttons_ != nullptr) {
-        const char *name;
-        switch (d[4]) {
-          case 0x01: name = "mute"; break;
-          case 0x02: name = "volume_up"; break;
-          case 0x03: name = "volume_down"; break;
-          case 0x07: name = "call"; break;
-          case 0x17: name = "rocket"; break;  // the rocket (app launch) button
-          default:
-            ESP_LOGI(TAG, "Unknown button code 0x%02X", d[4]);
-            name = "other";
-        }
-        this->buttons_->trigger(std::string(name));
-      }
+      this->handle_button_(d, n);
+      break;
+    case ID_BATTERY:
+    case ID_BATTERY_EVENT:
+      this->handle_battery_(d, n);
+      break;
+    case ID_PORT_CONNECTED:
+    case ID_PORT_DISCONNECTED:
+      if (is_event && n >= 1)  // the 0x0C00 setting is a port list, not a single port
+        ESP_LOGI(TAG, "Host on port %u %s", d[0], id == ID_PORT_CONNECTED ? "connected" : "disconnected");
       break;
     case ID_PRODUCT_NAME:
       if (n >= 2 && this->product_ != nullptr) {
@@ -559,12 +671,160 @@ void PolyBladeRunner::handle_value_(uint16_t id, const uint8_t *d, size_t n, boo
       if (n >= 1 && this->firmware_ != nullptr)
         this->firmware_->publish_state(hex_str(d, n, 0));
       break;
-    case ID_BATTERY:
-      ESP_LOGD(TAG, "battery-ish 0x0A1A: %s", hex_str(d, n, '.').c_str());
-      break;
     default:
       break;
   }
+}
+
+
+void PolyBladeRunner::handle_audio_status_(const uint8_t *d, size_t n) {
+  // [codec][port: the host link carrying the audio][speaker gain 0-15][mic gain: 0 = muted]
+  if (n < 4)
+    return;
+  const uint32_t now = millis();
+  const uint8_t codec = d[0];
+  const uint8_t kind = codec_kind(codec);
+  if (kind != this->audio_kind_) {
+    if (kind == AUDIO_VOICE) {
+      if (!this->audio_only_call_)
+        this->voice_since_ms_ = now;
+      this->media_hold_ = false;
+    } else if (this->audio_kind_ == AUDIO_VOICE) {
+      this->voice_down_ms_ = now;
+    }
+    if (kind == AUDIO_MEDIA && this->audio_only_call_ &&
+        (this->media_hold_ || now - this->voice_down_ms_ <= AUDIO_ONLY_GRACE_MS)) {
+      if (!this->media_hold_)
+        ESP_LOGI(TAG, "Audio-only call moved to media audio (microphone closed by the app): still in the call");
+      this->media_hold_ = true;
+    }
+    this->audio_kind_ = kind;
+    this->audio_kind_since_ms_ = now;
+  }
+  this->mic_gain_ = d[3];
+  if (this->call_audio_ != nullptr)
+    this->call_audio_->publish_state(kind == AUDIO_VOICE);
+  if (this->audio_ != nullptr) {
+    if (codec < sizeof(CODEC_NAMES) / sizeof(CODEC_NAMES[0])) {
+      this->audio_->publish_state(CODEC_NAMES[codec]);
+    } else {
+      char buf[16];
+      snprintf(buf, sizeof(buf), "Codec %u", codec);
+      this->audio_->publish_state(buf);
+    }
+  }
+  if (this->volume_ != nullptr)
+    this->volume_->publish_state(d[2]);
+  this->update_muted_();
+}
+
+void PolyBladeRunner::handle_call_status_(const uint8_t *d, size_t n) {
+  // u16 count, then per host link: [connection id][state][u16 length + number][u16 length + name].
+  if (n < 2)
+    return;
+  const size_t count = (d[0] << 8) | d[1];
+  size_t off = 2;
+  uint8_t top = CALL_IDLE;
+  bool ringing = false, in_call = false;
+  std::string caller;
+  for (size_t i = 0; i < count; i++) {
+    if (off + 2 > n)
+      break;
+    const uint8_t link = d[off], state = d[off + 1];
+    off += 2;
+    std::string text[2];
+    for (auto &t : text) {
+      if (off + 2 > n)
+        break;
+      const size_t len = (d[off] << 8) | d[off + 1];
+      off += 2;
+      const size_t take = std::min(len, n - off);
+      t.assign(reinterpret_cast<const char *>(d + off), take);
+      while (!t.empty() && t.back() == '\0')
+        t.pop_back();
+      off += take;
+    }
+    ESP_LOGV(TAG, "  link %u: state %u", link, state);
+    if (state == CALL_RINGING || state == CALL_ACTIVE_RINGING)
+      ringing = true;
+    if (state == CALL_ACTIVE || state == CALL_ACTIVE_RINGING || state == CALL_DIALING || state == CALL_ON_HOLD)
+      in_call = true;
+    if (call_state_rank(state) > call_state_rank(top)) {
+      top = state;
+      caller = !text[1].empty() ? text[1] : text[0];
+    }
+  }
+  const bool was_in_call = this->speaker_in_call_;
+  this->speaker_in_call_ = in_call;
+  if (in_call) {
+    // The host's call state takes over; the audio-only fallback only covers calls it doesn't report.
+    this->audio_only_call_ = false;
+    this->media_hold_ = false;
+  } else if (was_in_call) {
+    // The host ended its call. If voice audio carries on (the call button toggled the BT600's hook during a softphone
+    // call without call control), the call goes on as an audio-only one; otherwise it ends now.
+    this->audio_only_call_ = this->audio_kind_ == AUDIO_VOICE && this->audio_only_call_after_ > 0;
+    this->media_hold_ = false;
+    this->voice_since_ms_ = millis();
+  }
+  if (this->call_state_ != nullptr)
+    this->call_state_->publish_state(top);
+  if (this->call_status_ != nullptr) {
+    if (top < sizeof(CALL_STATE_NAMES) / sizeof(CALL_STATE_NAMES[0])) {
+      this->call_status_->publish_state(CALL_STATE_NAMES[top]);
+    } else {
+      char buf[16];
+      snprintf(buf, sizeof(buf), "State %u", top);
+      this->call_status_->publish_state(buf);
+    }
+  }
+  if (this->ringing_ != nullptr)
+    this->ringing_->publish_state(ringing);
+  if (this->caller_ != nullptr)
+    this->caller_->publish_state(caller);
+  this->update_in_call_();
+  this->update_muted_();
+}
+
+void PolyBladeRunner::handle_button_(const uint8_t *d, size_t n) {
+  // [action][u16 count][u16 button id]...
+  if (n < 3 || this->buttons_ == nullptr)
+    return;
+  const uint8_t action = d[0];
+  const size_t count = (d[1] << 8) | d[2];
+  const char *action_name =
+      action < sizeof(BUTTON_ACTION_NAMES) / sizeof(BUTTON_ACTION_NAMES[0]) ? BUTTON_ACTION_NAMES[action] : "?";
+  for (size_t i = 0; i < count && 3 + 2 * i + 2 <= n; i++) {
+    const uint16_t button = (d[3 + 2 * i] << 8) | d[3 + 2 * i + 1];
+    const char *name;
+    switch (button) {
+      case 0x00:  // Call Answer End
+      case 0x07:  // Hook: the Sync 20's call button
+        name = "call";
+        break;
+      case 0x01: name = "mute"; break;
+      case 0x02: name = "volume_up"; break;
+      case 0x03: name = "volume_down"; break;
+      case 0x13: name = "teams"; break;
+      case 0x17: name = "rocket"; break;  // Custom: the Sync 20's rocket button
+      default: name = "other"; break;
+    }
+    ESP_LOGD(TAG, "Button 0x%02X (%s), action %u (%s)", button, name, action, action_name);
+    if (action == BUTTON_ACTION_RELEASE)
+      continue;  // a Press was already reported
+    this->buttons_->trigger(std::string(name));
+  }
+}
+
+void PolyBladeRunner::handle_battery_(const uint8_t *d, size_t n) {
+  // [level][number of levels][charging][u16 minutes of talk time, 0xFFFF unknown][talk time is a high estimate]
+  if (n < 3)
+    return;
+  const uint8_t level = d[0], levels = d[1];
+  if (this->battery_ != nullptr && levels > 1 && level < levels)
+    this->battery_->publish_state(std::round(level * 100.0f / (levels - 1)));
+  if (this->charging_ != nullptr)
+    this->charging_->publish_state(d[2] != 0);
 }
 
 }  // namespace poly_bladerunner

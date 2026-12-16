@@ -38,6 +38,13 @@ poly_bladerunner:
   call_audio: {name: "Call audio"}
   volume: {name: "Volume"}
   call_state: {name: "Call state"}
+  call_status: {name: "Call status"}
+  ringing: {name: "Ringing"}
+  caller: {name: "Caller"}
+  audio: {name: "Audio"}
+  battery_level: {name: "Battery"}
+  charging: {name: "Charging"}
+  log_all_settings: true
   buttons: {name: "Button"}
   firmware_version: {name: "Speaker firmware"}
   product_name: {name: "Speaker model"}

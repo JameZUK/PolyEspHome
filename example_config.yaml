@@ -34,7 +34,7 @@ ota:
 logger:
 
 external_components:
-  - source: github://JameZUK/PolyEspHome@v0.1.0
+  - source: github://JameZUK/PolyEspHome@v0.2.0
     refresh: 0s
     components: [poly_bladerunner]
 
@@ -52,6 +52,18 @@ poly_bladerunner:
     name: "Volume"
   call_state:
     name: "Call state"
+  call_status:
+    name: "Call status"
+  ringing:
+    name: "Ringing"
+  # caller:            # caller ID (name or number) when the host sends it; publishes it to Home Assistant
+  #   name: "Caller"
+  audio:
+    name: "Audio"
+  battery_level:
+    name: "Battery"
+  charging:
+    name: "Charging"
   buttons:
     name: "Button"
   firmware_version:
