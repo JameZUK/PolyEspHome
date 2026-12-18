@@ -22,6 +22,8 @@ static const uint8_t MT_HOST_NEGOTIATE = 0x1;
 static const uint8_t MT_GET_SETTING = 0x2;
 static const uint8_t MT_SETTING_SUCCESS = 0x3;
 static const uint8_t MT_SETTING_EXCEPTION = 0x4;
+static const uint8_t MT_COMMAND = 0x5;
+static const uint8_t MT_COMMAND_SUCCESS = 0x6;
 static const uint8_t MT_COMMAND_EXCEPTION = 0x7;
 static const uint8_t MT_DEVICE_PROTOCOL = 0x8;
 static const uint8_t MT_METADATA = 0x9;
@@ -35,6 +37,9 @@ static const uint16_t ID_BATTERY = 0x0A1A;       // Battery Info (read); 0x0A1C 
 static const uint16_t ID_BATTERY_EVENT = 0x0A1C;
 static const uint16_t ID_PORT_CONNECTED = 0x0C00;     // event: [port]
 static const uint16_t ID_PORT_DISCONNECTED = 0x0C02;  // event: [port]
+// Setting, command and event: [bool]. "Disconnect Bluetooth when device enters standby mode" (Poly Lens). The
+// speaker goes to standby after an hour without audio or a new connection and then closes this link.
+static const uint16_t ID_STANDBY_DISCONNECT = 0x0424;
 static const uint16_t ID_AUDIO_STATUS = 0x0E1E;  // [codec][port][speaker gain][mic gain]
 static const uint16_t ID_CALL_STATUS = 0x0E22;   // u16 count, per host link: [id][state][u16 len+number][u16 len+name]
 static const uint16_t ID_BUTTON = 0x0E2B;        // [action][u16 count][u16 button id]...
@@ -450,6 +455,7 @@ void PolyBladeRunner::on_opened_(uint32_t handle) {
   this->handle_ = handle;
   this->failures_ = 0;
   this->hold_states_ = false;  // fresh values are read straight away
+  this->standby_write_tried_ = false;
   this->rx_.clear();
   this->last_poll_ms_ = millis();
   if (this->connected_ != nullptr)
@@ -595,6 +601,8 @@ void PolyBladeRunner::handle_packet_(const uint8_t *p, size_t len) {
       this->get_setting_(ID_AUDIO_STATUS);
       this->get_setting_(ID_CALL_STATUS);
       this->get_setting_(ID_BATTERY);
+      if (this->standby_disconnect_want_ >= 0)
+        this->get_setting_(ID_STANDBY_DISCONNECT);
       break;
     case MT_METADATA: {
       // Three u16-counted lists of u16 IDs: commands, settings, events.
@@ -621,10 +629,15 @@ void PolyBladeRunner::handle_packet_(const uint8_t *p, size_t len) {
       if (n >= 2)
         this->handle_value_((pl[0] << 8) | pl[1], pl + 2, n - 2, type == MT_EVENT);
       break;
+    case MT_COMMAND_SUCCESS:
+      this->get_outstanding_ = 0;
+      ESP_LOGD(TAG, "Command 0x%04X accepted", n >= 2 ? (pl[0] << 8) | pl[1] : 0);
+      if (n >= 2 && ((pl[0] << 8) | pl[1]) == ID_STANDBY_DISCONNECT)
+        this->get_setting_(ID_STANDBY_DISCONNECT);  // read it back
+      break;
     case MT_SETTING_EXCEPTION:
     case MT_COMMAND_EXCEPTION:
-      if (type == MT_SETTING_EXCEPTION)
-        this->get_outstanding_ = 0;
+      this->get_outstanding_ = 0;
       ESP_LOGD(TAG, "%s exception for 0x%04X: %s", type == MT_SETTING_EXCEPTION ? "Setting" : "Command",
                n >= 2 ? (pl[0] << 8) | pl[1] : 0, n > 2 ? hex_str(pl + 2, n - 2, '.').c_str() : "");
       break;
@@ -658,6 +671,10 @@ void PolyBladeRunner::handle_value_(uint16_t id, const uint8_t *d, size_t n, boo
       if (is_event && n >= 1)  // the 0x0C00 setting is a port list, not a single port
         ESP_LOGI(TAG, "Host on port %u %s", d[0], id == ID_PORT_CONNECTED ? "connected" : "disconnected");
       break;
+    case ID_STANDBY_DISCONNECT:
+      if (n >= 1)
+        this->handle_standby_disconnect_(d[0] != 0, is_event);
+      break;
     case ID_PRODUCT_NAME:
       if (n >= 2 && this->product_ != nullptr) {
         const size_t chars = (d[0] << 8) | d[1];
@@ -676,6 +693,29 @@ void PolyBladeRunner::handle_value_(uint16_t id, const uint8_t *d, size_t n, boo
   }
 }
 
+
+void PolyBladeRunner::send_command_(uint16_t id, const uint8_t *args, size_t len) {
+  // Commands share the one-request-at-a-time rule with GetSetting: hold the queue until CommandSuccess/Exception.
+  std::vector<uint8_t> payload{(uint8_t) (id >> 8), (uint8_t) (id & 0xFF)};
+  payload.insert(payload.end(), args, args + len);
+  this->send_packet_(MT_COMMAND, payload.data(), payload.size());
+  this->get_outstanding_ = id;
+  this->get_sent_ms_ = millis();
+}
+
+void PolyBladeRunner::handle_standby_disconnect_(bool on, bool is_event) {
+  ESP_LOGI(TAG, "Speaker setting \"disconnect Bluetooth in standby\" is %s", on ? "on" : "off");
+  if (is_event || this->standby_disconnect_want_ < 0 || on == (this->standby_disconnect_want_ == 1))
+    return;
+  if (this->standby_write_tried_) {
+    ESP_LOGW(TAG, "The speaker kept \"disconnect Bluetooth in standby\" %s", on ? "on" : "off");
+    return;
+  }
+  this->standby_write_tried_ = true;
+  ESP_LOGI(TAG, "Turning \"disconnect Bluetooth in standby\" %s (standby_disconnect)", on ? "off" : "on");
+  const uint8_t arg = this->standby_disconnect_want_ == 1 ? 1 : 0;
+  this->send_command_(ID_STANDBY_DISCONNECT, &arg, 1);
+}
 
 void PolyBladeRunner::handle_audio_status_(const uint8_t *d, size_t n) {
   // [codec][port: the host link carrying the audio][speaker gain 0-15][mic gain: 0 = muted]

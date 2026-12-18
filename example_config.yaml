@@ -40,6 +40,8 @@ external_components:
 
 poly_bladerunner:
   mac_address: AA:BB:CC:DD:EE:FF   # your speaker's Bluetooth address
+  # Stop the speaker dropping this link (and announcing it) after an hour without audio. Changes a speaker setting.
+  standby_disconnect: false
   connected:
     name: "Link"
   in_call:

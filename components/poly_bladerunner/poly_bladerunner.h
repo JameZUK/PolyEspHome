@@ -41,6 +41,7 @@ class PolyBladeRunner : public Component {
   void set_audio_only_call_after(uint32_t ms) { this->audio_only_call_after_ = ms; }
   // Diagnostic: on connect, read every setting the device lists in its metadata and log the replies (DEBUG).
   void set_log_all_settings(bool on) { this->log_all_settings_ = on; }
+  void set_standby_disconnect(bool on) { this->standby_disconnect_want_ = on ? 1 : 0; }
 
   void set_connected_sensor(binary_sensor::BinarySensor *s) { this->connected_ = s; }
   void set_in_call_sensor(binary_sensor::BinarySensor *s) { this->in_call_ = s; }
@@ -80,6 +81,8 @@ class PolyBladeRunner : public Component {
   void handle_call_status_(const uint8_t *d, size_t n);
   void handle_button_(const uint8_t *d, size_t n);
   void handle_battery_(const uint8_t *d, size_t n);
+  void handle_standby_disconnect_(bool on, bool is_event);
+  void send_command_(uint16_t id, const uint8_t *args, size_t len);
 
   uint8_t peer_[6]{};
   uint8_t fixed_channel_{0};  // 0 = look it up over SDP
@@ -89,6 +92,8 @@ class PolyBladeRunner : public Component {
   uint32_t poll_interval_{300000};
   uint32_t audio_only_call_after_{10000};
   bool log_all_settings_{false};
+  int8_t standby_disconnect_want_{-1};  // -1 leave the speaker's setting alone, else 0 or 1
+  bool standby_write_tried_{false};      // one write per connection
 
   // In call = a host link is in a call (active, dialing, on hold), or voice audio has been up for
   // audio_only_call_after_ without one (a softphone without Poly call control).

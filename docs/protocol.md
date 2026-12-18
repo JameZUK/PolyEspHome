@@ -167,7 +167,7 @@ write IDs differ, both are listed.
 | 0x041E | Bluetooth Permission Mode | 01 | on/off |
 | 0x041F | Clear Trusted Devices | 00 | |
 | 0x0423 | Mute Alerts | 01 | on/off |
-| 0x0424 | Standby Disconnect Bluetooth | 01 | on/off |
+| 0x0424 | Standby Disconnect Bluetooth | 01 | on/off. "Disconnect Bluetooth when device enters standby mode" (Poly Lens). With it on, the speaker closes an idle data link 60 minutes after the last audio change or new connection. Command 0x0424 `00` turns it off: CommandSuccess, event 0x0424 `00`, and it reads back `00`. **CONFIRMED** |
 | 0x042F | Bluetooth Friendly Name | u16 length + ASCII, NUL-terminated | "Poly Sync 20" |
 | 0x0808 | Headset LED Alert Mode (Enable, Timeout) | 00 00 | |
 | 0x0A24 / 0x0A26 | Pairing Mode (write / read) | 00 | |
@@ -321,7 +321,8 @@ From its Metadata (firmware `47041905`). "?" = no name found.
 3. HostNegotiate, then GetSetting 0x0A00, 0x0A04, 0x0E1E, 0x0E22 and 0x0A1A, one at a time, so a reboot mid-call
    reports the call straight away. 0x0E1E, 0x0E22 and 0x0A1A are read again every `poll_interval`. With
    `log_all_settings: true` it also reads every setting the Metadata lists and logs the replies, which is how the
-   settings table above was filled in.
+   settings table above was filled in. With `standby_disconnect` set it also reads 0x0424 and, if it differs, sends
+   Command 0x0424 once per connection, holding the request queue until CommandSuccess or CommandException.
 4. Events update the entities:
    - In call: any link active, dialing, active and ringing, or on hold; or voice audio up for
      `audio_only_call_after` with no call state (a softphone without call control). Such an audio-only call
@@ -330,3 +331,4 @@ From its Metadata (firmware `47041905`). "?" = no name found.
    - Ringing: any link ringing, or active and ringing.
    - Muted: mic gain 0 on a voice codec, or an audio-only call that has moved to media audio.
 5. A closed or refused link retries after `reconnect_interval`, backing off to 5 minutes after repeated failures.
+   A link the speaker closes after it was open retries after 2 s, and the entities hold their state for a minute.

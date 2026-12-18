@@ -25,6 +25,7 @@ and 2026.11.3.
 | `reconnect_interval` | `20s` | Wait between connect attempts. After three failures in a row the wait grows, up to 5 minutes |
 | `poll_interval` | `5min` | How often call, audio and battery settings are read again, besides the events |
 | `audio_only_call_after` | `10s` | Count the call audio as a call once it has been up this long, even if the softphone never signals a call. Covers softphones without Poly call control; shorter blips (an app checking the microphone) don't count. `0s` turns it off |
+| `standby_disconnect` | not set | The speaker's "Disconnect Bluetooth when device enters standby mode" setting. With it on (the factory default), the speaker goes to standby after an hour without audio or a new connection, closes the ESP32's link and announces the disconnect. `false` turns it off on every connect; `true` turns it back on. Leave it out to leave the speaker's setting alone. See [troubleshooting](troubleshooting.md) |
 | `log_all_settings` | `false` | Diagnostic: on each connect, read every setting the speaker lists and log the replies at DEBUG. Useful for other Poly models; see [protocol.md](protocol.md) |
 
 ## Entities

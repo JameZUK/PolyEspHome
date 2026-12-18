@@ -32,6 +32,7 @@ external_components:
 
 poly_bladerunner:
   mac_address: AA:BB:CC:DD:EE:FF
+  standby_disconnect: false
   connected: {name: "Link"}
   in_call: {name: "In call"}
   muted: {name: "Muted"}

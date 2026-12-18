@@ -2,6 +2,13 @@
 
 Changes in PolyEspHome, newest first. ⚠ marks changes that may need a config update.
 
+## v0.2.1 (2026-12-18)
+
+- New `standby_disconnect` option. The speaker's "Disconnect Bluetooth when device enters standby mode" setting
+  (on from the factory) made it close the ESP32's link an hour after the last audio or connection and announce the
+  disconnect; the reconnect started the hour again, so it repeated through the day. `standby_disconnect: false`
+  turns the setting off on each connect. Left alone unless set.
+
 ## v0.2.0 (2026-12-16)
 
 Every message the Sync 20 supports is now decoded and documented in [protocol.md](protocol.md): names, payload
