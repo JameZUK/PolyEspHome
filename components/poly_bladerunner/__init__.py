@@ -34,6 +34,7 @@ CONF_RECONNECT_INTERVAL = "reconnect_interval"
 CONF_POLL_INTERVAL = "poll_interval"
 CONF_AUDIO_ONLY_CALL_AFTER = "audio_only_call_after"
 CONF_LOG_ALL_SETTINGS = "log_all_settings"
+CONF_STANDBY_DISCONNECT = "standby_disconnect"
 CONF_DEVICE_NAME = "device_name"
 CONF_CONNECTED = "connected"
 CONF_IN_CALL = "in_call"
@@ -70,6 +71,9 @@ CONFIG_SCHEMA = cv.All(
             # call once it has been up this long. Short blips (an app checking the microphone) stay out. 0s = off.
             cv.Optional(CONF_AUDIO_ONLY_CALL_AFTER, default="10s"): cv.positive_time_period_milliseconds,
             cv.Optional(CONF_LOG_ALL_SETTINGS, default=False): cv.boolean,
+            # The speaker's "Disconnect Bluetooth when device enters standby mode" setting (0x0424). Left as it
+            # is unless set; false stops the speaker dropping this link after an hour without audio.
+            cv.Optional(CONF_STANDBY_DISCONNECT): cv.boolean,
             cv.Optional(CONF_CONNECTED): binary_sensor.binary_sensor_schema(
                 device_class=DEVICE_CLASS_CONNECTIVITY, entity_category=ENTITY_CATEGORY_DIAGNOSTIC
             ),
@@ -120,6 +124,8 @@ async def to_code(config):
     cg.add(var.set_poll_interval(config[CONF_POLL_INTERVAL]))
     cg.add(var.set_audio_only_call_after(config[CONF_AUDIO_ONLY_CALL_AFTER]))
     cg.add(var.set_log_all_settings(config[CONF_LOG_ALL_SETTINGS]))
+    if CONF_STANDBY_DISCONNECT in config:
+        cg.add(var.set_standby_disconnect(config[CONF_STANDBY_DISCONNECT]))
 
     for key, setter in (
         (CONF_CONNECTED, "set_connected_sensor"),
